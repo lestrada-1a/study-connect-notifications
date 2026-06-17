@@ -14,8 +14,20 @@ from typing import Optional, Sequence
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .models import AuditLogEntry, NotificationEventType
-from .schemas import AuditLogCreateRequest, AuditLogQueryParams
+from .models import (
+    AuditLogEntry,
+    NotificationChannel,
+    NotificationEventType,
+    NotificationPreference,
+    StudySubscription,
+)
+from .schemas import (
+    AuditLogCreateRequest,
+    AuditLogQueryParams,
+    NotificationPreferenceCreate,
+    NotificationPreferenceUpdate,
+    StudySubscriptionCreate,
+)
 
 
 # ── Write operations ─────────────────────────────────────────────────────
@@ -279,3 +291,185 @@ def purge_expired_records(
     )
     db.commit()
     return result.rowcount  # type: ignore[return-value]
+
+
+# ── Notification preference operations ───────────────────────────────────
+
+
+def get_user_preferences(
+    db: Session,
+    user_id: str,
+) -> Optional[NotificationPreference]:
+    """Return the notification preferences for *user_id*, or ``None``."""
+    stmt = select(NotificationPreference).where(
+        NotificationPreference.user_id == user_id,
+    )
+    return db.execute(stmt).scalars().first()
+
+
+def upsert_user_preferences(
+    db: Session,
+    user_id: str,
+    request: NotificationPreferenceCreate,
+) -> NotificationPreference:
+    """Create or fully replace notification preferences for *user_id*.
+
+    If a record already exists it is updated in-place; otherwise a new row is
+    inserted.  The ``updated_at`` column is always refreshed so that downstream
+    systems can detect the change within 1 minute.
+    """
+    pref = get_user_preferences(db, user_id)
+    channels_csv = ",".join(c.value for c in request.channels)
+
+    if pref is None:
+        pref = NotificationPreference(
+            user_id=user_id,
+            channels=channels_csv,
+            frequency=request.frequency.value,
+        )
+        db.add(pref)
+    else:
+        pref.channels = channels_csv
+        pref.frequency = request.frequency.value
+
+    if request.quiet_hours is not None:
+        pref.quiet_hours_start = request.quiet_hours.start
+        pref.quiet_hours_end = request.quiet_hours.end
+        pref.quiet_hours_timezone = request.quiet_hours.timezone
+    else:
+        pref.quiet_hours_start = None
+        pref.quiet_hours_end = None
+        pref.quiet_hours_timezone = "UTC"
+
+    # Force updated_at refresh for SQLite (which ignores onupdate for same-txn)
+    pref.updated_at = datetime.now(timezone.utc)
+
+    db.commit()
+    db.refresh(pref)
+    return pref
+
+
+def patch_user_preferences(
+    db: Session,
+    user_id: str,
+    request: NotificationPreferenceUpdate,
+) -> Optional[NotificationPreference]:
+    """Partially update notification preferences for *user_id*.
+
+    Returns the updated record, or ``None`` if no preferences exist yet.
+    Only fields present (not ``None``) in the request are changed.
+    """
+    pref = get_user_preferences(db, user_id)
+    if pref is None:
+        return None
+
+    if request.channels is not None:
+        pref.channels = ",".join(c.value for c in request.channels)
+
+    if request.frequency is not None:
+        pref.frequency = request.frequency.value
+
+    # quiet_hours requires special handling: we need to distinguish between
+    # "not provided" (keep existing) and "explicitly null" (clear).
+    # Pydantic will set it to None if the key is absent *or* explicitly null.
+    # We use model_fields_set to differentiate.
+    if "quiet_hours" in request.model_fields_set:
+        if request.quiet_hours is not None:
+            pref.quiet_hours_start = request.quiet_hours.start
+            pref.quiet_hours_end = request.quiet_hours.end
+            pref.quiet_hours_timezone = request.quiet_hours.timezone
+        else:
+            pref.quiet_hours_start = None
+            pref.quiet_hours_end = None
+            pref.quiet_hours_timezone = "UTC"
+
+    pref.updated_at = datetime.now(timezone.utc)
+
+    db.commit()
+    db.refresh(pref)
+    return pref
+
+
+def delete_user_preferences(
+    db: Session,
+    user_id: str,
+) -> bool:
+    """Delete notification preferences for *user_id*.
+
+    Returns ``True`` if a record was deleted, ``False`` if none existed.
+    """
+    pref = get_user_preferences(db, user_id)
+    if pref is None:
+        return False
+    db.delete(pref)
+    db.commit()
+    return True
+
+
+# ── Study subscription operations ────────────────────────────────────────
+
+
+def get_user_subscriptions(
+    db: Session,
+    user_id: str,
+) -> list[StudySubscription]:
+    """Return all study subscriptions for *user_id*."""
+    stmt = (
+        select(StudySubscription)
+        .where(StudySubscription.user_id == user_id)
+        .order_by(StudySubscription.study_id.asc())
+    )
+    return list(db.execute(stmt).scalars().all())
+
+
+def upsert_study_subscription(
+    db: Session,
+    user_id: str,
+    request: StudySubscriptionCreate,
+) -> StudySubscription:
+    """Subscribe (or update) a user's subscription to a study.
+
+    If a subscription already exists for the (user, study) pair, its
+    ``is_active`` flag is updated.  Otherwise a new row is inserted.
+    """
+    stmt = select(StudySubscription).where(
+        StudySubscription.user_id == user_id,
+        StudySubscription.study_id == request.study_id,
+    )
+    sub = db.execute(stmt).scalars().first()
+
+    if sub is None:
+        sub = StudySubscription(
+            user_id=user_id,
+            study_id=request.study_id,
+            is_active=request.is_active,
+        )
+        db.add(sub)
+    else:
+        sub.is_active = request.is_active
+        sub.updated_at = datetime.now(timezone.utc)
+
+    db.commit()
+    db.refresh(sub)
+    return sub
+
+
+def delete_study_subscription(
+    db: Session,
+    user_id: str,
+    study_id: str,
+) -> bool:
+    """Remove a study subscription.
+
+    Returns ``True`` if a record was deleted, ``False`` if none existed.
+    """
+    stmt = select(StudySubscription).where(
+        StudySubscription.user_id == user_id,
+        StudySubscription.study_id == study_id,
+    )
+    sub = db.execute(stmt).scalars().first()
+    if sub is None:
+        return False
+    db.delete(sub)
+    db.commit()
+    return True
