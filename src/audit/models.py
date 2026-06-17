@@ -39,6 +39,22 @@ class NotificationEventType(str, enum.Enum):
     ACKNOWLEDGED = "acknowledged"
 
 
+class NotificationChannel(str, enum.Enum):
+    """Supported notification delivery channels."""
+
+    EMAIL = "email"
+    MS_TEAMS = "ms_teams"
+    IN_APP = "in_app"
+
+
+class DigestFrequency(str, enum.Enum):
+    """How often batched/digest notifications are sent."""
+
+    REALTIME = "realtime"
+    HOURLY = "hourly"
+    DAILY = "daily"
+
+
 class AuditLogEntry(Base):
     """Immutable audit-log row for a single notification lifecycle event.
 
@@ -163,6 +179,156 @@ class AuditLogEntry(Base):
             f"<AuditLogEntry id={self.id!r} notification={self.notification_id!r} "
             f"event={self.event_type.value!r} user={self.user_id!r} "
             f"ts={self.timestamp.isoformat()!r}>"
+        )
+
+
+class NotificationPreference(Base):
+    """Per-user notification preference settings.
+
+    Stores the investigator's preferred delivery channels, digest frequency,
+    and an ``updated_at`` timestamp that downstream systems can poll to detect
+    changes (acceptance criterion: changes take effect within 1 minute).
+    """
+
+    __tablename__ = "notification_preferences"
+
+    id: Mapped[str] = mapped_column(
+        String(36),
+        primary_key=True,
+        default=lambda: str(uuid.uuid4()),
+        doc="Unique identifier for this preference record.",
+    )
+
+    user_id: Mapped[str] = mapped_column(
+        String(128),
+        nullable=False,
+        unique=True,
+        index=True,
+        doc="Investigator / user this preference belongs to.",
+    )
+
+    channels: Mapped[str] = mapped_column(
+        String(256),
+        nullable=False,
+        default=NotificationChannel.EMAIL.value,
+        doc="Comma-separated list of enabled channels (email, ms_teams, in_app).",
+    )
+
+    frequency: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default=DigestFrequency.REALTIME.value,
+        doc="Digest frequency: realtime, hourly, or daily.",
+    )
+
+    quiet_hours_start: Mapped[Optional[str]] = mapped_column(
+        String(5),
+        nullable=True,
+        default=None,
+        doc="Start of quiet hours in HH:MM format (24h, UTC).",
+    )
+
+    quiet_hours_end: Mapped[Optional[str]] = mapped_column(
+        String(5),
+        nullable=True,
+        default=None,
+        doc="End of quiet hours in HH:MM format (24h, UTC).",
+    )
+
+    quiet_hours_timezone: Mapped[Optional[str]] = mapped_column(
+        String(64),
+        nullable=True,
+        default="UTC",
+        doc="IANA timezone name for interpreting quiet hours.",
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        doc="When the preference record was first created.",
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        doc="Last modification timestamp; polled to enforce <1 min propagation.",
+    )
+
+    def get_channels(self) -> list[NotificationChannel]:
+        """Return the enabled channels as a list of enum values."""
+        return [NotificationChannel(c.strip()) for c in self.channels.split(",") if c.strip()]
+
+    def set_channels(self, channel_list: list[NotificationChannel]) -> None:
+        """Set channels from a list of enum values."""
+        self.channels = ",".join(c.value for c in channel_list)
+
+    def __repr__(self) -> str:
+        return (
+            f"<NotificationPreference user={self.user_id!r} "
+            f"channels={self.channels!r} freq={self.frequency!r}>"
+        )
+
+
+class StudySubscription(Base):
+    """Per-user, per-study notification subscription.
+
+    Allows investigators to subscribe/unsubscribe from notifications for
+    specific clinical studies.  An absent row means "not subscribed".
+    """
+
+    __tablename__ = "study_subscriptions"
+
+    id: Mapped[str] = mapped_column(
+        String(36),
+        primary_key=True,
+        default=lambda: str(uuid.uuid4()),
+        doc="Unique identifier for this subscription record.",
+    )
+
+    user_id: Mapped[str] = mapped_column(
+        String(128),
+        nullable=False,
+        index=True,
+        doc="Investigator / user who owns this subscription.",
+    )
+
+    study_id: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        index=True,
+        doc="Clinical study identifier.",
+    )
+
+    is_active: Mapped[bool] = mapped_column(
+        nullable=False,
+        default=True,
+        doc="Whether the subscription is currently active.",
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+
+    __table_args__ = (
+        Index("ix_study_sub_user_study", "user_id", "study_id", unique=True),
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"<StudySubscription user={self.user_id!r} study={self.study_id!r} "
+            f"active={self.is_active!r}>"
         )
 
 

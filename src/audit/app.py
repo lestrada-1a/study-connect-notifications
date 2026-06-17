@@ -6,6 +6,7 @@ from fastapi import FastAPI
 
 from .config import get_settings
 from .database import init_db
+from .preferences_router import router as preferences_router
 from .router import router
 
 
@@ -29,6 +30,7 @@ def create_app() -> FastAPI:
         init_db(settings)
 
     app.include_router(router)
+    app.include_router(preferences_router)
 
     return app
 

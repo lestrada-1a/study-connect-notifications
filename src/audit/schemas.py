@@ -12,7 +12,7 @@ from typing import Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .models import NotificationEventType
+from .models import DigestFrequency, NotificationChannel, NotificationEventType
 
 
 # ── Request schemas ──────────────────────────────────────────────────────
@@ -124,3 +124,113 @@ class RetentionPolicyInfo(BaseModel):
     earliest_retained_date: datetime
     total_records: int
     records_beyond_retention: int
+
+
+# ── Notification preference schemas ──────────────────────────────────────
+
+
+class QuietHoursConfig(BaseModel):
+    """Quiet hours window during which notifications are suppressed."""
+
+    start: str = Field(
+        ...,
+        pattern=r"^\d{2}:\d{2}$",
+        description="Start time in HH:MM format (24h).",
+        examples=["22:00"],
+    )
+    end: str = Field(
+        ...,
+        pattern=r"^\d{2}:\d{2}$",
+        description="End time in HH:MM format (24h).",
+        examples=["07:00"],
+    )
+    timezone: str = Field(
+        default="UTC",
+        max_length=64,
+        description="IANA timezone name (e.g. 'America/New_York').",
+    )
+
+
+class NotificationPreferenceCreate(BaseModel):
+    """Payload for creating or fully replacing a user's notification preferences."""
+
+    channels: list[NotificationChannel] = Field(
+        default=[NotificationChannel.EMAIL],
+        min_length=1,
+        description="One or more delivery channels.",
+    )
+    frequency: DigestFrequency = Field(
+        default=DigestFrequency.REALTIME,
+        description="Digest / batching frequency.",
+    )
+    quiet_hours: Optional[QuietHoursConfig] = Field(
+        default=None,
+        description="Optional quiet-hours window.",
+    )
+
+
+class NotificationPreferenceUpdate(BaseModel):
+    """Payload for partially updating notification preferences."""
+
+    channels: Optional[list[NotificationChannel]] = Field(
+        default=None,
+        min_length=1,
+        description="One or more delivery channels.",
+    )
+    frequency: Optional[DigestFrequency] = Field(
+        default=None,
+        description="Digest / batching frequency.",
+    )
+    quiet_hours: Optional[QuietHoursConfig] = Field(
+        default=None,
+        description="Quiet-hours window (set to null to clear).",
+    )
+
+
+class NotificationPreferenceResponse(BaseModel):
+    """A user's current notification preferences."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    user_id: str
+    channels: list[NotificationChannel]
+    frequency: DigestFrequency
+    quiet_hours: Optional[QuietHoursConfig] = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class StudySubscriptionCreate(BaseModel):
+    """Payload for subscribing to a study's notifications."""
+
+    study_id: str = Field(
+        ...,
+        min_length=1,
+        max_length=64,
+        description="Clinical study identifier to subscribe to.",
+    )
+    is_active: bool = Field(
+        default=True,
+        description="Whether the subscription is active.",
+    )
+
+
+class StudySubscriptionResponse(BaseModel):
+    """A single study subscription record."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    user_id: str
+    study_id: str
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class StudySubscriptionListResponse(BaseModel):
+    """List of study subscriptions for a user."""
+
+    user_id: str
+    subscriptions: list[StudySubscriptionResponse]
