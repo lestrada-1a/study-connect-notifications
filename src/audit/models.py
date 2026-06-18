@@ -37,6 +37,7 @@ class NotificationEventType(str, enum.Enum):
     DELIVERED = "delivered"
     READ = "read"
     ACKNOWLEDGED = "acknowledged"
+    THRESHOLD_CROSSED = "threshold_crossed"
 
 
 class AuditLogEntry(Base):
@@ -163,6 +164,70 @@ class AuditLogEntry(Base):
             f"<AuditLogEntry id={self.id!r} notification={self.notification_id!r} "
             f"event={self.event_type.value!r} user={self.user_id!r} "
             f"ts={self.timestamp.isoformat()!r}>"
+        )
+
+
+class StudyEnrollment(Base):
+    """Tracks enrollment status and threshold configuration per study.
+
+    Each study has a target enrollment count, a current enrollment count,
+    and a configurable threshold percentage (default 80%). When the current
+    enrollment crosses the threshold, a notification is fired.
+    """
+
+    __tablename__ = "study_enrollment"
+
+    study_id: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+        doc="Clinical study identifier.",
+    )
+
+    target_enrollment: Mapped[int] = mapped_column(
+        nullable=False,
+        doc="Target number of participants for the study.",
+    )
+
+    current_enrollment: Mapped[int] = mapped_column(
+        nullable=False,
+        default=0,
+        doc="Current number of enrolled participants.",
+    )
+
+    threshold_pct: Mapped[float] = mapped_column(
+        nullable=False,
+        default=80.0,
+        doc="Notification threshold as a percentage (0–100).",
+    )
+
+    threshold_notified: Mapped[bool] = mapped_column(
+        nullable=False,
+        default=False,
+        doc="Whether the threshold notification has already been sent.",
+    )
+
+    updated_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        default=None,
+        doc="Timestamp of the last enrollment update.",
+    )
+
+    def enrollment_pct(self) -> float:
+        """Return the current enrollment as a percentage of target."""
+        if self.target_enrollment <= 0:
+            return 0.0
+        return (self.current_enrollment / self.target_enrollment) * 100.0
+
+    def has_crossed_threshold(self) -> bool:
+        """Return True if current enrollment meets or exceeds the threshold."""
+        return self.enrollment_pct() >= self.threshold_pct
+
+    def __repr__(self) -> str:
+        return (
+            f"<StudyEnrollment study={self.study_id!r} "
+            f"enrollment={self.current_enrollment}/{self.target_enrollment} "
+            f"threshold={self.threshold_pct}% notified={self.threshold_notified}>"
         )
 
 

@@ -14,7 +14,7 @@ from typing import Optional, Sequence
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .models import AuditLogEntry, NotificationEventType
+from .models import AuditLogEntry, NotificationEventType, StudyEnrollment
 from .schemas import AuditLogCreateRequest, AuditLogQueryParams
 
 
@@ -255,6 +255,157 @@ def get_retention_info(
         "total_records": total,
         "records_beyond_retention": beyond,
     }
+
+
+
+# ── Enrollment threshold operations ──────────────────────────────────────
+
+
+def register_study(
+    db: Session,
+    study_id: str,
+    target_enrollment: int,
+    current_enrollment: int = 0,
+    threshold_pct: float = 80.0,
+) -> "StudyEnrollment":
+    """Register a new study or update an existing one for enrollment tracking.
+
+    If the study already exists, its configuration is updated.
+    """
+    study = db.get(StudyEnrollment, study_id)
+    if study is None:
+        study = StudyEnrollment(
+            study_id=study_id,
+            target_enrollment=target_enrollment,
+            current_enrollment=current_enrollment,
+            threshold_pct=threshold_pct,
+            threshold_notified=False,
+            updated_at=datetime.now(timezone.utc),
+        )
+        db.add(study)
+    else:
+        study.target_enrollment = target_enrollment
+        study.current_enrollment = current_enrollment
+        study.threshold_pct = threshold_pct
+        study.updated_at = datetime.now(timezone.utc)
+        # Reset notification flag if enrollment dropped below threshold
+        if not study.has_crossed_threshold():
+            study.threshold_notified = False
+    db.commit()
+    db.refresh(study)
+    return study
+
+
+def get_study_enrollment(
+    db: Session,
+    study_id: str,
+) -> Optional["StudyEnrollment"]:
+    """Return the enrollment record for a study, or None."""
+    return db.get(StudyEnrollment, study_id)
+
+
+def list_study_enrollments(
+    db: Session,
+) -> list["StudyEnrollment"]:
+    """Return all tracked study enrollment records."""
+    stmt = select(StudyEnrollment).order_by(StudyEnrollment.study_id)
+    return list(db.execute(stmt).scalars().all())
+
+
+def update_enrollment_count(
+    db: Session,
+    study_id: str,
+    new_enrollment: int,
+    user_id: str = "system",
+) -> dict:
+    """Update the enrollment count for a study and check threshold.
+
+    Returns a dict with threshold crossing information and, if the threshold
+    was newly crossed, creates an audit log entry for the notification event.
+    """
+    study = db.get(StudyEnrollment, study_id)
+    if study is None:
+        return {"error": f"Study {study_id!r} not found."}
+
+    study.current_enrollment = new_enrollment
+    study.updated_at = datetime.now(timezone.utc)
+
+    pct = study.enrollment_pct()
+    crossed = study.has_crossed_threshold()
+    notification_fired = False
+    audit_entry_id = None
+    detail = (
+        f"Study {study_id} enrollment updated to {new_enrollment}/{study.target_enrollment} "
+        f"({pct:.1f}%). Threshold is {study.threshold_pct}%."
+    )
+
+    if crossed and not study.threshold_notified:
+        # Fire the threshold notification
+        study.threshold_notified = True
+        notification_fired = True
+        detail = (
+            f"THRESHOLD CROSSED: Study {study_id} has reached "
+            f"{new_enrollment}/{study.target_enrollment} ({pct:.1f}%) enrollment, "
+            f"crossing the {study.threshold_pct}% threshold."
+        )
+
+        # Create audit log entry for the notification event
+        audit_request = AuditLogCreateRequest(
+            notification_id=f"threshold-{study_id}",
+            event_type=NotificationEventType.THRESHOLD_CROSSED,
+            user_id=user_id,
+            detail=detail,
+            notification_type="enrollment_threshold",
+            recipient=user_id,
+            study_id=study_id,
+        )
+        audit_entry = create_audit_entry(db, audit_request)
+        audit_entry_id = audit_entry.id
+    else:
+        db.commit()
+
+    # Reset notification if enrollment drops back below threshold
+    if not crossed and study.threshold_notified:
+        study.threshold_notified = False
+        db.commit()
+        db.refresh(study)
+
+    return {
+        "study_id": study_id,
+        "current_enrollment": new_enrollment,
+        "target_enrollment": study.target_enrollment,
+        "threshold_pct": study.threshold_pct,
+        "enrollment_pct": round(pct, 2),
+        "notification_fired": notification_fired,
+        "detail": detail,
+        "audit_entry_id": audit_entry_id,
+    }
+
+
+def update_threshold_config(
+    db: Session,
+    study_id: str,
+    threshold_pct: float,
+) -> Optional["StudyEnrollment"]:
+    """Update the threshold percentage for a study.
+
+    Resets the notification flag if the new threshold is above the current
+    enrollment percentage (so the notification can fire again when crossed).
+    """
+    study = db.get(StudyEnrollment, study_id)
+    if study is None:
+        return None
+
+    study.threshold_pct = threshold_pct
+    study.updated_at = datetime.now(timezone.utc)
+
+    # Reset notification flag if enrollment is now below the new threshold
+    if not study.has_crossed_threshold():
+        study.threshold_notified = False
+
+    db.commit()
+    db.refresh(study)
+    return study
 
 
 def purge_expired_records(

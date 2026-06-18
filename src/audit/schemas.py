@@ -124,3 +124,92 @@ class RetentionPolicyInfo(BaseModel):
     earliest_retained_date: datetime
     total_records: int
     records_beyond_retention: int
+
+
+# ── Enrollment threshold schemas ─────────────────────────────────────────
+
+
+class StudyEnrollmentCreateRequest(BaseModel):
+    """Payload to register or update a study's enrollment configuration."""
+
+    study_id: str = Field(
+        ...,
+        min_length=1,
+        max_length=64,
+        description="Clinical study identifier.",
+    )
+    target_enrollment: int = Field(
+        ...,
+        gt=0,
+        description="Target number of participants for the study.",
+    )
+    current_enrollment: int = Field(
+        default=0,
+        ge=0,
+        description="Current number of enrolled participants.",
+    )
+    threshold_pct: float = Field(
+        default=80.0,
+        gt=0.0,
+        le=100.0,
+        description="Notification threshold percentage (0–100, default 80).",
+    )
+
+
+class StudyEnrollmentResponse(BaseModel):
+    """Response for a study enrollment record."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    study_id: str
+    target_enrollment: int
+    current_enrollment: int
+    threshold_pct: float
+    threshold_notified: bool
+    updated_at: Optional[datetime] = None
+    enrollment_pct: float = Field(
+        description="Computed enrollment percentage.",
+    )
+
+
+class EnrollmentUpdateRequest(BaseModel):
+    """Payload to update a study's current enrollment count."""
+
+    current_enrollment: int = Field(
+        ...,
+        ge=0,
+        description="Updated enrollment count.",
+    )
+
+
+class ThresholdNotificationResponse(BaseModel):
+    """Response when a threshold crossing is detected and notification fired."""
+
+    study_id: str
+    current_enrollment: int
+    target_enrollment: int
+    threshold_pct: float
+    enrollment_pct: float = Field(
+        description="Actual enrollment percentage achieved.",
+    )
+    notification_fired: bool = Field(
+        description="Whether a new notification was triggered.",
+    )
+    detail: str = Field(
+        description="Human-readable description of the notification event.",
+    )
+    audit_entry_id: Optional[str] = Field(
+        default=None,
+        description="ID of the audit log entry created (if notification fired).",
+    )
+
+
+class ThresholdConfigUpdateRequest(BaseModel):
+    """Payload to update a study's threshold configuration."""
+
+    threshold_pct: float = Field(
+        ...,
+        gt=0.0,
+        le=100.0,
+        description="New notification threshold percentage.",
+    )
