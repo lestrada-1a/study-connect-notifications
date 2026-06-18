@@ -124,3 +124,108 @@ class RetentionPolicyInfo(BaseModel):
     earliest_retained_date: datetime
     total_records: int
     records_beyond_retention: int
+
+
+# ── Enrollment threshold schemas ─────────────────────────────────────────
+
+
+class StudyEnrollmentConfigCreate(BaseModel):
+    """Payload for creating or updating a study enrollment configuration."""
+
+    study_id: str = Field(
+        ...,
+        min_length=1,
+        max_length=64,
+        description="Clinical study identifier.",
+    )
+    target_enrollment: int = Field(
+        ...,
+        gt=0,
+        description="Target number of enrolled participants.",
+    )
+    threshold_pct: float = Field(
+        default=80.0,
+        gt=0.0,
+        le=100.0,
+        description="Notification threshold percentage (default 80%).",
+    )
+    current_enrollment: int = Field(
+        default=0,
+        ge=0,
+        description="Current enrollment count (default 0).",
+    )
+
+
+class StudyEnrollmentConfigResponse(BaseModel):
+    """Response for a study enrollment configuration."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    study_id: str
+    target_enrollment: int
+    current_enrollment: int
+    threshold_pct: float
+    notification_sent: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class EnrollmentUpdateRequest(BaseModel):
+    """Payload for recording an enrollment update."""
+
+    new_enrollment_count: int = Field(
+        ...,
+        ge=0,
+        description="Updated enrollment count for the study.",
+    )
+    user_id: str = Field(
+        ...,
+        min_length=1,
+        max_length=128,
+        description="User recording the enrollment update.",
+    )
+    recipient: Optional[str] = Field(
+        default=None,
+        max_length=256,
+        description="Notification recipient (email, user-id, or channel).",
+    )
+
+
+class ThresholdNotification(BaseModel):
+    """Details of a threshold crossing notification."""
+
+    study_id: str = Field(..., description="Clinical study identifier.")
+    current_enrollment: int = Field(
+        ..., description="Current enrollment count at time of notification."
+    )
+    target_enrollment: int = Field(
+        ..., description="Target enrollment for the study."
+    )
+    threshold_pct: float = Field(
+        ..., description="Configured threshold percentage."
+    )
+    achieved_pct: float = Field(
+        ..., description="Actual percentage achieved."
+    )
+    notification_id: str = Field(
+        ..., description="ID of the generated notification."
+    )
+    audit_entry_id: str = Field(
+        ..., description="ID of the audit log entry created."
+    )
+    message: str = Field(
+        ..., description="Human-readable notification message."
+    )
+
+
+class EnrollmentUpdateResponse(BaseModel):
+    """Response after processing an enrollment update."""
+
+    study_id: str
+    previous_enrollment: int
+    current_enrollment: int
+    target_enrollment: int
+    achieved_pct: float
+    threshold_pct: float
+    threshold_crossed: bool
+    notification: Optional[ThresholdNotification] = None
