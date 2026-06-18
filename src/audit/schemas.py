@@ -124,3 +124,81 @@ class RetentionPolicyInfo(BaseModel):
     earliest_retained_date: datetime
     total_records: int
     records_beyond_retention: int
+
+
+# ── Enrollment threshold schemas ─────────────────────────────────────────
+
+
+class EnrollmentThresholdCreateRequest(BaseModel):
+    """Payload for creating/updating enrollment threshold configuration."""
+
+    study_id: str = Field(
+        ...,
+        min_length=1,
+        max_length=64,
+        description="Clinical study identifier.",
+    )
+    target_enrollment: int = Field(
+        ...,
+        gt=0,
+        description="Target number of participants for the study.",
+    )
+    current_enrollment: int = Field(
+        default=0,
+        ge=0,
+        description="Current number of enrolled participants.",
+    )
+    threshold_pct: float = Field(
+        default=80.0,
+        gt=0.0,
+        le=100.0,
+        description="Percentage threshold that triggers a notification (default 80%).",
+    )
+
+
+class EnrollmentUpdateRequest(BaseModel):
+    """Payload for updating enrollment count for a study."""
+
+    current_enrollment: int = Field(
+        ...,
+        ge=0,
+        description="Updated enrollment count.",
+    )
+    user_id: str = Field(
+        ...,
+        min_length=1,
+        max_length=128,
+        description="User recording the enrollment update.",
+    )
+    recipient: Optional[str] = Field(
+        default=None,
+        max_length=256,
+        description="Notification recipient (email, user-id, or channel).",
+    )
+
+
+class EnrollmentThresholdResponse(BaseModel):
+    """Response schema for enrollment threshold configuration."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    study_id: str
+    target_enrollment: int
+    current_enrollment: int
+    threshold_pct: float
+    notification_fired: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class EnrollmentNotificationResponse(BaseModel):
+    """Response returned when an enrollment update is processed."""
+
+    study_id: str
+    current_enrollment: int
+    target_enrollment: int
+    threshold_pct: float
+    percentage_achieved: float
+    notification_triggered: bool
+    audit_entry: Optional[AuditLogResponse] = None
+    message: str

@@ -30,17 +30,26 @@ from .schemas import (
     AuditLogListResponse,
     AuditLogQueryParams,
     AuditLogResponse,
+    EnrollmentNotificationResponse,
+    EnrollmentThresholdCreateRequest,
+    EnrollmentThresholdResponse,
+    EnrollmentUpdateRequest,
     IntegrityCheckResponse,
     RetentionPolicyInfo,
 )
 from .service import (
+    check_and_notify_threshold,
     create_audit_entry,
+    create_or_update_threshold_config,
     export_csv,
     get_audit_entry_by_id,
     get_notification_timeline,
     get_retention_info,
+    get_threshold_config,
+    list_threshold_configs,
     purge_expired_records,
     query_audit_entries,
+    reset_threshold_notification,
     verify_integrity,
 )
 
@@ -202,6 +211,108 @@ def notification_timeline(
             detail=f"No audit entries found for notification {notification_id!r}.",
         )
     return entries
+
+
+# ── Enrollment threshold endpoints ───────────────────────────────────────
+
+
+@router.post(
+    "/enrollment/thresholds",
+    response_model=EnrollmentThresholdResponse,
+    status_code=201,
+    summary="Create or update enrollment threshold configuration",
+    tags=["enrollment"],
+)
+def create_threshold(
+    body: EnrollmentThresholdCreateRequest,
+    db: Session = Depends(db_session_dependency),
+):
+    """Create or update an enrollment threshold configuration for a study.
+
+    If a configuration already exists for the given study_id it is updated.
+    The default threshold is 80 %.
+    """
+    config = create_or_update_threshold_config(db, body)
+    return config
+
+
+@router.get(
+    "/enrollment/thresholds",
+    response_model=list[EnrollmentThresholdResponse],
+    summary="List all enrollment threshold configurations",
+    tags=["enrollment"],
+)
+def list_thresholds(
+    db: Session = Depends(db_session_dependency),
+):
+    """Return all enrollment threshold configurations."""
+    return list_threshold_configs(db)
+
+
+@router.get(
+    "/enrollment/thresholds/{study_id}",
+    response_model=EnrollmentThresholdResponse,
+    summary="Get enrollment threshold configuration for a study",
+    tags=["enrollment"],
+)
+def get_threshold(
+    study_id: str,
+    db: Session = Depends(db_session_dependency),
+):
+    """Return the enrollment threshold configuration for a specific study."""
+    config = get_threshold_config(db, study_id)
+    if config is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No enrollment threshold configuration found for study {study_id!r}.",
+        )
+    return config
+
+
+@router.post(
+    "/enrollment/thresholds/{study_id}/enroll",
+    response_model=EnrollmentNotificationResponse,
+    summary="Update enrollment and check threshold",
+    tags=["enrollment"],
+)
+def update_enrollment(
+    study_id: str,
+    body: EnrollmentUpdateRequest,
+    db: Session = Depends(db_session_dependency),
+):
+    """Update the current enrollment count for a study and check whether
+    the configured threshold has been crossed.
+
+    If the threshold is crossed for the first time, a ``THRESHOLD_CROSSED``
+    audit-log entry is created automatically and ``notification_triggered``
+    is set to ``true`` in the response.
+    """
+    try:
+        result = check_and_notify_threshold(db, study_id, body)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return result
+
+
+@router.post(
+    "/enrollment/thresholds/{study_id}/reset",
+    response_model=EnrollmentThresholdResponse,
+    summary="Reset threshold notification flag",
+    tags=["enrollment"],
+)
+def reset_threshold(
+    study_id: str,
+    db: Session = Depends(db_session_dependency),
+):
+    """Reset the notification-fired flag so the threshold can fire again.
+
+    Useful after enrollment targets are revised.
+    """
+    try:
+        config = reset_threshold_notification(db, study_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return config
 
 
 @router.get(

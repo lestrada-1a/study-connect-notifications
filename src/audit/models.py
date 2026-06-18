@@ -14,10 +14,13 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from sqlalchemy import (
+    Boolean,
     Column,
     DateTime,
     Enum,
+    Float,
     Index,
+    Integer,
     String,
     Text,
     event,
@@ -37,6 +40,7 @@ class NotificationEventType(str, enum.Enum):
     DELIVERED = "delivered"
     READ = "read"
     ACKNOWLEDGED = "acknowledged"
+    THRESHOLD_CROSSED = "threshold_crossed"
 
 
 class AuditLogEntry(Base):
@@ -163,6 +167,73 @@ class AuditLogEntry(Base):
             f"<AuditLogEntry id={self.id!r} notification={self.notification_id!r} "
             f"event={self.event_type.value!r} user={self.user_id!r} "
             f"ts={self.timestamp.isoformat()!r}>"
+        )
+
+
+# ── ORM event: auto-populate integrity hash before INSERT ────────────────
+
+class EnrollmentThresholdConfig(Base):
+    """Per-study enrollment threshold configuration.
+
+    Stores the target enrollment, current count, threshold percentage,
+    and whether a notification has already been fired for this study.
+    """
+
+    __tablename__ = "enrollment_threshold_config"
+
+    study_id: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+        doc="Clinical study identifier.",
+    )
+
+    target_enrollment: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        doc="Target number of participants for the study.",
+    )
+
+    current_enrollment: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        doc="Current number of enrolled participants.",
+    )
+
+    threshold_pct: Mapped[float] = mapped_column(
+        Float,
+        nullable=False,
+        default=80.0,
+        doc="Percentage threshold that triggers a notification (default 80%).",
+    )
+
+    notification_fired: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        doc="Whether the threshold notification has already been fired.",
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        doc="When this configuration was created.",
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        doc="When this configuration was last updated.",
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"<EnrollmentThresholdConfig study={self.study_id!r} "
+            f"enrollment={self.current_enrollment}/{self.target_enrollment} "
+            f"threshold={self.threshold_pct}% fired={self.notification_fired}>"
         )
 
 

@@ -2,20 +2,30 @@
 
 All business logic lives here so that it can be re-used from API endpoints,
 CLI tools, or background workers without duplicating code.
+
+Includes the enrollment threshold notification engine that fires
+real-time notifications when a study crosses its configured enrollment
+threshold percentage.
 """
 
 from __future__ import annotations
 
 import csv
 import io
+import uuid
 from datetime import datetime, timezone
 from typing import Optional, Sequence
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .models import AuditLogEntry, NotificationEventType
-from .schemas import AuditLogCreateRequest, AuditLogQueryParams
+from .models import AuditLogEntry, EnrollmentThresholdConfig, NotificationEventType
+from .schemas import (
+    AuditLogCreateRequest,
+    AuditLogQueryParams,
+    EnrollmentThresholdCreateRequest,
+    EnrollmentUpdateRequest,
+)
 
 
 # ── Write operations ─────────────────────────────────────────────────────
@@ -279,3 +289,160 @@ def purge_expired_records(
     )
     db.commit()
     return result.rowcount  # type: ignore[return-value]
+
+
+# ── Enrollment threshold notification engine ─────────────────────────────
+
+
+def create_or_update_threshold_config(
+    db: Session,
+    request: EnrollmentThresholdCreateRequest,
+) -> EnrollmentThresholdConfig:
+    """Create or update an enrollment threshold configuration for a study.
+
+    If a configuration already exists for the given study, it is updated.
+    When the target or threshold changes, ``notification_fired`` is reset
+    so the notification can fire again under the new criteria.
+    """
+    existing = db.get(EnrollmentThresholdConfig, request.study_id)
+
+    if existing is not None:
+        target_changed = existing.target_enrollment != request.target_enrollment
+        threshold_changed = existing.threshold_pct != request.threshold_pct
+        existing.target_enrollment = request.target_enrollment
+        existing.current_enrollment = request.current_enrollment
+        existing.threshold_pct = request.threshold_pct
+        # Reset notification flag when target or threshold changes
+        if target_changed or threshold_changed:
+            existing.notification_fired = False
+        existing.updated_at = datetime.now(timezone.utc)
+        db.commit()
+        db.refresh(existing)
+        return existing
+
+    config = EnrollmentThresholdConfig(
+        study_id=request.study_id,
+        target_enrollment=request.target_enrollment,
+        current_enrollment=request.current_enrollment,
+        threshold_pct=request.threshold_pct,
+    )
+    db.add(config)
+    db.commit()
+    db.refresh(config)
+    return config
+
+
+def get_threshold_config(
+    db: Session,
+    study_id: str,
+) -> Optional[EnrollmentThresholdConfig]:
+    """Return the enrollment threshold configuration for a study, or ``None``."""
+    return db.get(EnrollmentThresholdConfig, study_id)
+
+
+def list_threshold_configs(
+    db: Session,
+) -> list[EnrollmentThresholdConfig]:
+    """Return all enrollment threshold configurations."""
+    stmt = select(EnrollmentThresholdConfig).order_by(
+        EnrollmentThresholdConfig.study_id
+    )
+    return list(db.execute(stmt).scalars().all())
+
+
+def check_and_notify_threshold(
+    db: Session,
+    study_id: str,
+    request: EnrollmentUpdateRequest,
+) -> dict:
+    """Update enrollment count and fire a notification if the threshold is crossed.
+
+    This is the core engine method.  It:
+
+    1. Looks up the ``EnrollmentThresholdConfig`` for *study_id*.
+    2. Updates ``current_enrollment``.
+    3. Computes ``percentage_achieved``.
+    4. If the threshold is newly crossed (and hasn't already fired), creates an
+       immutable audit-log entry of type ``THRESHOLD_CROSSED`` and marks the
+       config so the notification is not duplicated.
+
+    Returns a dict suitable for serialising into an
+    ``EnrollmentNotificationResponse``.
+    """
+    config = db.get(EnrollmentThresholdConfig, study_id)
+    if config is None:
+        raise ValueError(f"No enrollment threshold configuration found for study {study_id!r}")
+
+    # Update enrollment count
+    config.current_enrollment = request.current_enrollment
+    config.updated_at = datetime.now(timezone.utc)
+
+    percentage_achieved = (
+        (config.current_enrollment / config.target_enrollment) * 100.0
+        if config.target_enrollment > 0
+        else 0.0
+    )
+
+    notification_triggered = False
+    audit_entry = None
+
+    # Check if threshold is crossed and notification hasn't been fired yet
+    if percentage_achieved >= config.threshold_pct and not config.notification_fired:
+        notification_triggered = True
+        config.notification_fired = True
+
+        detail = (
+            f"Enrollment threshold crossed for study {study_id}: "
+            f"{config.current_enrollment}/{config.target_enrollment} "
+            f"({percentage_achieved:.1f}%) — threshold was {config.threshold_pct}%"
+        )
+
+        audit_request = AuditLogCreateRequest(
+            notification_id=str(uuid.uuid4()),
+            event_type=NotificationEventType.THRESHOLD_CROSSED,
+            user_id=request.user_id,
+            detail=detail,
+            notification_type="enrollment_threshold",
+            recipient=request.recipient,
+            study_id=study_id,
+        )
+        audit_entry = create_audit_entry(db, audit_request)
+    else:
+        db.commit()
+
+    message = (
+        f"Threshold notification fired for study {study_id}"
+        if notification_triggered
+        else f"Enrollment updated for study {study_id} — no threshold notification required"
+    )
+
+    result = {
+        "study_id": study_id,
+        "current_enrollment": config.current_enrollment,
+        "target_enrollment": config.target_enrollment,
+        "threshold_pct": config.threshold_pct,
+        "percentage_achieved": round(percentage_achieved, 2),
+        "notification_triggered": notification_triggered,
+        "audit_entry": audit_entry,
+        "message": message,
+    }
+    return result
+
+
+def reset_threshold_notification(
+    db: Session,
+    study_id: str,
+) -> EnrollmentThresholdConfig:
+    """Reset the ``notification_fired`` flag so the threshold can fire again.
+
+    Useful when enrollment targets are revised or when re-notification is desired.
+    """
+    config = db.get(EnrollmentThresholdConfig, study_id)
+    if config is None:
+        raise ValueError(f"No enrollment threshold configuration found for study {study_id!r}")
+
+    config.notification_fired = False
+    config.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(config)
+    return config
