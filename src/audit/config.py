@@ -23,6 +23,9 @@ class AuditSettings(BaseSettings):
     # ── CSV export ───────────────────────────────────────────────────────
     csv_max_rows: int = 500_000
 
+    # ── Enrollment threshold ────────────────────────────────────────────
+    default_threshold_pct: float = 80.0
+
     # ── API ──────────────────────────────────────────────────────────────
     api_title: str = "Notification Audit Trail"
     api_version: str = "1.0.0"
